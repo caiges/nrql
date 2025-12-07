@@ -1,12 +1,11 @@
 use anyhow::{Context, Result};
-use chrono::DateTime;
 use clap::Parser;
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 
 #[derive(Parser, Debug)]
-#[command(name = "nrlogs")]
-#[command(about = "Query logs from New Relic", long_about = None)]
+#[command(name = "nrql")]
+#[command(about = "Execute NRQL queries against New Relic", long_about = None)]
 struct Args {
     /// New Relic API key
     #[arg(short = 'k', long, env = "NEW_RELIC_API_KEY")]
@@ -16,21 +15,20 @@ struct Args {
     #[arg(short = 'a', long, env = "NEW_RELIC_ACCOUNT_ID")]
     account_id: String,
 
-    /// NRQL query or log filter (e.g., "level:error" or full NRQL)
-    #[arg(short = 'q', long)]
+    /// NRQL query to execute
     query: String,
 
-    /// Time range in minutes (default: 60)
-    #[arg(short = 't', long, default_value = "60")]
-    time_range: u32,
+    /// Output format: table, json, csv
+    #[arg(short = 'o', long, default_value = "table")]
+    output: OutputFormat,
+}
 
-    /// Maximum number of results (default: 100)
-    #[arg(short = 'l', long, default_value = "100")]
-    limit: u32,
-
-    /// Output format: text, json
-    #[arg(short = 'o', long, default_value = "text")]
-    output: String,
+#[derive(Debug, Clone, clap::ValueEnum)]
+enum OutputFormat {
+    Table,
+    Json,
+    Csv,
+    Text,
 }
 
 #[derive(Debug, Serialize)]
@@ -85,7 +83,7 @@ impl NewRelicClient {
         }
     }
 
-    async fn query_logs(&self, nrql: &str) -> Result<Vec<serde_json::Value>> {
+    async fn query(&self, nrql: &str) -> Result<Vec<serde_json::Value>> {
         let graphql_query = r#"
             query($accountId: Int!, $nrql: Nrql!) {
                 actor {
@@ -149,74 +147,147 @@ impl NewRelicClient {
     }
 }
 
-fn build_nrql_query(filter: &str, time_range: u32, limit: u32) -> String {
-    // If it looks like a full NRQL query, use it as-is
-    if filter.to_uppercase().contains("SELECT") {
-        return filter.to_string();
-    }
-
-    // Otherwise, build a log query with the filter as a WHERE clause
-    let where_clause = if filter.is_empty() {
-        String::new()
-    } else {
-        format!("WHERE message LIKE '%{}%' OR log_summary LIKE '%{}%'", filter, filter)
-    };
-
-    format!(
-        "SELECT timestamp, message, level, log_summary FROM Log {} SINCE {} minutes ago LIMIT {}",
-        where_clause, time_range, limit
-    )
-}
-
-fn format_timestamp(value: &serde_json::Value) -> String {
-    if let Some(ts) = value.as_i64() {
-        // New Relic timestamps are in milliseconds
-        if let Some(dt) = DateTime::from_timestamp_millis(ts) {
-            return dt.format("%Y-%m-%d %H:%M:%S UTC").to_string();
+fn get_columns(results: &[serde_json::Value]) -> Vec<String> {
+    let mut columns = std::collections::HashSet::new();
+    for row in results {
+        if let Some(obj) = row.as_object() {
+            for key in obj.keys() {
+                columns.insert(key.clone());
+            }
         }
     }
-    value.to_string()
+    let mut cols: Vec<String> = columns.into_iter().collect();
+    cols.sort();
+    // Move common columns to front
+    let priority = ["timestamp", "name", "message", "level"];
+    for p in priority.iter().rev() {
+        if let Some(pos) = cols.iter().position(|x| x == *p) {
+            let col = cols.remove(pos);
+            cols.insert(0, col);
+        }
+    }
+    cols
 }
 
-fn print_log_entry(entry: &serde_json::Value) {
-    let timestamp = entry
-        .get("timestamp")
-        .map(format_timestamp)
-        .unwrap_or_else(|| "N/A".to_string());
-
-    let level = entry
-        .get("level")
-        .and_then(|v| v.as_str())
-        .unwrap_or("INFO");
-
-    let message = entry
-        .get("message")
-        .or_else(|| entry.get("log_summary"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_else(|| {
-            // If no message field, show the whole entry
-            ""
-        });
-
-    let level_colored = match level.to_uppercase().as_str() {
-        "ERROR" => level.red().bold(),
-        "WARN" | "WARNING" => level.yellow(),
-        "DEBUG" => level.blue(),
-        "TRACE" => level.dimmed(),
-        _ => level.green(),
-    };
-
-    if message.is_empty() {
-        // Print the whole entry as JSON if no message found
-        println!(
-            "{} [{}] {}",
-            timestamp.dimmed(),
-            level_colored,
-            serde_json::to_string_pretty(entry).unwrap_or_default()
-        );
-    } else {
-        println!("{} [{}] {}", timestamp.dimmed(), level_colored, message);
+fn format_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => "".to_string(),
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        _ => value.to_string(),
     }
+}
+
+fn print_table(results: &[serde_json::Value]) {
+    if results.is_empty() {
+        println!("No results.");
+        return;
+    }
+
+    let columns = get_columns(results);
+    if columns.is_empty() {
+        println!("{}", serde_json::to_string_pretty(results).unwrap_or_default());
+        return;
+    }
+
+    // Calculate column widths
+    let mut widths: Vec<usize> = columns.iter().map(|c| c.len()).collect();
+    for row in results {
+        if let Some(obj) = row.as_object() {
+            for (i, col) in columns.iter().enumerate() {
+                if let Some(val) = obj.get(col) {
+                    let len = format_value(val).chars().count();
+                    widths[i] = widths[i].max(len.min(50)); // Cap at 50 chars
+                }
+            }
+        }
+    }
+
+    // Print header
+    let header: Vec<String> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{:width$}", c, width = widths[i]))
+        .collect();
+    println!("{}", header.join(" | ").bold());
+
+    // Print separator
+    let sep: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
+    println!("{}", sep.join("-+-"));
+
+    // Print rows
+    for row in results {
+        if let Some(obj) = row.as_object() {
+            let cells: Vec<String> = columns
+                .iter()
+                .enumerate()
+                .map(|(i, col)| {
+                    let val = obj.get(col).map(format_value).unwrap_or_default();
+                    let truncated: String = val.chars().take(50).collect();
+                    format!("{:width$}", truncated, width = widths[i])
+                })
+                .collect();
+            println!("{}", cells.join(" | "));
+        }
+    }
+
+    println!();
+    println!("{}", format!("{} rows", results.len()).dimmed());
+}
+
+fn print_csv(results: &[serde_json::Value]) {
+    if results.is_empty() {
+        return;
+    }
+
+    let columns = get_columns(results);
+
+    // Print header
+    println!("{}", columns.join(","));
+
+    // Print rows
+    for row in results {
+        if let Some(obj) = row.as_object() {
+            let cells: Vec<String> = columns
+                .iter()
+                .map(|col| {
+                    let val = obj.get(col).map(format_value).unwrap_or_default();
+                    // Escape CSV values
+                    if val.contains(',') || val.contains('"') || val.contains('\n') {
+                        format!("\"{}\"", val.replace('"', "\"\""))
+                    } else {
+                        val
+                    }
+                })
+                .collect();
+            println!("{}", cells.join(","));
+        }
+    }
+}
+
+fn print_text(results: &[serde_json::Value]) {
+    if results.is_empty() {
+        println!("No results.");
+        return;
+    }
+
+    for (i, row) in results.iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        if let Some(obj) = row.as_object() {
+            for (key, value) in obj {
+                let formatted = format_value(value);
+                println!("{}: {}", key.bold(), formatted);
+            }
+        } else {
+            println!("{}", format_value(row));
+        }
+    }
+
+    eprintln!();
+    eprintln!("{}", format!("{} rows", results.len()).dimmed());
 }
 
 #[tokio::main]
@@ -225,30 +296,22 @@ async fn main() -> Result<()> {
 
     let client = NewRelicClient::new(args.api_key, args.account_id);
 
-    let nrql = build_nrql_query(&args.query, args.time_range, args.limit);
+    eprintln!("{}", format!("Executing: {}", args.query).dimmed());
 
-    eprintln!("{}", format!("Executing NRQL: {}", nrql).dimmed());
+    let results = client.query(&args.query).await?;
 
-    let results = client.query_logs(&nrql).await?;
-
-    if results.is_empty() {
-        println!("No logs found matching your query.");
-        return Ok(());
-    }
-
-    match args.output.as_str() {
-        "json" => {
+    match args.output {
+        OutputFormat::Json => {
             println!("{}", serde_json::to_string_pretty(&results)?);
         }
-        _ => {
-            println!(
-                "{}",
-                format!("Found {} log entries:", results.len()).green()
-            );
-            println!();
-            for entry in &results {
-                print_log_entry(entry);
-            }
+        OutputFormat::Csv => {
+            print_csv(&results);
+        }
+        OutputFormat::Table => {
+            print_table(&results);
+        }
+        OutputFormat::Text => {
+            print_text(&results);
         }
     }
 

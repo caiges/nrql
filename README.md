@@ -1,12 +1,12 @@
-# nrlogs
+# nrql
 
-A CLI tool for querying logs from New Relic using the NerdGraph API.
+A CLI for executing NRQL queries against New Relic.
 
 ## Installation
 
 ```bash
 cargo build --release
-# Binary will be at target/release/nrlogs
+# Binary will be at target/release/nrql
 ```
 
 ## Usage
@@ -16,17 +16,17 @@ cargo build --release
 export NEW_RELIC_API_KEY="your-api-key"
 export NEW_RELIC_ACCOUNT_ID="your-account-id"
 
-# Simple text filter (searches message and log_summary fields)
-nrlogs -q "error"
+# Query any data type
+nrql "SELECT * FROM Transaction SINCE 1 hour ago LIMIT 10"
+nrql "SELECT * FROM Log WHERE level = 'ERROR' SINCE 30 minutes ago"
+nrql "SELECT count(*) FROM Metric FACET metricName SINCE 1 day ago"
+nrql "SELECT average(duration) FROM Transaction FACET name SINCE 1 week ago"
 
-# Full NRQL query
-nrlogs -q "SELECT * FROM Log WHERE level = 'ERROR' SINCE 1 hour ago"
-
-# Custom time range and limit
-nrlogs -q "timeout" -t 120 -l 50
-
-# JSON output
-nrlogs -q "error" -o json
+# Different output formats
+nrql "SELECT * FROM Log LIMIT 5" -o table   # Default: formatted table
+nrql "SELECT * FROM Log LIMIT 5" -o text    # Key-value pairs, one record at a time
+nrql "SELECT * FROM Log LIMIT 5" -o json    # JSON output
+nrql "SELECT * FROM Log LIMIT 5" -o csv     # CSV output
 ```
 
 ## Options
@@ -35,30 +35,41 @@ nrlogs -q "error" -o json
 |--------|-------|---------------------|-------------|
 | `--api-key` | `-k` | `NEW_RELIC_API_KEY` | New Relic API key |
 | `--account-id` | `-a` | `NEW_RELIC_ACCOUNT_ID` | New Relic account ID |
-| `--query` | `-q` | | Log filter or NRQL query |
-| `--time-range` | `-t` | | Time range in minutes (default: 60) |
-| `--limit` | `-l` | | Max results (default: 100) |
-| `--output` | `-o` | | Output format: `text` or `json` |
+| `--output` | `-o` | | Output format: `table`, `text`, `json`, `csv` |
 
-## Query Types
+## Examples
 
-**Simple filter** - When the query doesn't contain `SELECT`, it's treated as a text filter:
 ```bash
-nrlogs -q "connection timeout"
-# Becomes: SELECT timestamp, message, level, log_summary FROM Log
-#          WHERE message LIKE '%connection timeout%' OR log_summary LIKE '%connection timeout%'
-#          SINCE 60 minutes ago LIMIT 100
+# Application performance
+nrql "SELECT average(duration), count(*) FROM Transaction FACET name SINCE 1 hour ago"
+
+# Error analysis
+nrql "SELECT * FROM TransactionError SINCE 1 day ago LIMIT 100"
+
+# Infrastructure metrics
+nrql "SELECT average(cpuPercent) FROM SystemSample FACET hostname SINCE 1 hour ago"
+
+# Log analysis
+nrql "FROM Log SELECT * WHERE level = 'ERROR' SINCE 30 minutes ago"
+
+# Custom events
+nrql "SELECT * FROM MyCustomEvent SINCE 1 week ago"
+
+# Export to file
+nrql "SELECT * FROM Transaction SINCE 1 day ago" -o csv > transactions.csv
 ```
 
-**Full NRQL** - Queries containing `SELECT` are passed directly to New Relic:
-```bash
-nrlogs -q "SELECT * FROM Log WHERE level = 'ERROR' FACET service.name SINCE 1 day ago"
-```
+## Data Types
 
-## Output
+NRQL can query any data in your New Relic account:
 
-Text output displays logs with color-coded levels:
-- **ERROR** - red
-- **WARN** - yellow
-- **DEBUG** - blue
-- **INFO** - green
+- `Transaction` - APM transaction data
+- `TransactionError` - Application errors
+- `Log` - Log data
+- `Metric` - Dimensional metrics
+- `SystemSample` - Infrastructure host metrics
+- `ProcessSample` - Process-level metrics
+- `NetworkSample` - Network metrics
+- `ContainerSample` - Container metrics
+- `K8sContainerSample` - Kubernetes container data
+- Custom events sent via the Event API
