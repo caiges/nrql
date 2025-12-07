@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "A CLI for executing NRQL queries against New Relic"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/caiges/nrql"
+readme = "README.md"
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
