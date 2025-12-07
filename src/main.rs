@@ -187,7 +187,10 @@ fn print_table(results: &[serde_json::Value]) {
 
     let columns = get_columns(results);
     if columns.is_empty() {
-        println!("{}", serde_json::to_string_pretty(results).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(results).unwrap_or_default()
+        );
         return;
     }
 
