@@ -83,3 +83,14 @@ jobs:
             artifacts/nrql-darwin-amd64/nrql-darwin-amd64
             artifacts/nrql-darwin-arm64/nrql-darwin-arm64
             artifacts/nrql-windows-amd64.exe/nrql-windows-amd64.exe
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish to crates.io
+        run: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
